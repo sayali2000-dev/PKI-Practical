@@ -1,0 +1,186 @@
+PKI LAB - OpenSSL (30 marks) - MANUAL COMMANDS
+Use Bash on Ubuntu. Copy commands one by one; do not paste headings or notes.
+Example domain: pkiaug26.com. Before starting, use Find and Replace in this text file to replace ALL occurrences of pkiaug26.com with the assigned base domain (without www.). The www. alias is already included. Save a copy of the reference.
+Use only as permitted by examiner. Screenshots should show steps actually performed.
+Manual workspace ~/pki-manual is separate from script workspace ~/pki.
+Stop if any command fails. Do not mix certificates from different runs.
+
+1. Install packages and prepare directories
+openssl version
+sudo apt update
+sudo apt install -y openssl apache2 bind9 dnsutils openssh-server openssh-client tree curl
+sudo systemctl enable --now ssh
+
+If ~/pki-manual already exists, back it up first:
+mv ~/pki-manual ~/pki-manual-backup-$(date +%s)
+
+umask 077
+mkdir -p ~/pki-manual/rootca/{certs,csr,private}
+mkdir -p ~/pki-manual/subca/{certs,csr,private}
+mkdir -p ~/pki-manual/web/{certs,csr,private}
+mkdir -p ~/pki-manual/export
+chmod 700 ~/pki-manual/{rootca,subca,web}/private
+tree ~/pki-manual
+
+2. Root CA
+cd "$HOME/pki-manual/rootca"
+openssl genrsa -traditional -out private/Rootca.key 2048
+openssl req -new -key private/Rootca.key -out csr/Rootca.csr -subj "/C=IN/ST=MH/L=PUNE/O=CDAC/OU=ACTS/CN=Rootca/emailAddress=tp@cdac.in"
+nano rootca_ext.cnf
+
+Contents (paste inside nano):
+basicConstraints = critical, CA:TRUE
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = none
+keyUsage = critical, keyCertSign, cRLSign
+nsCertType = sslCA, emailCA, objCA
+nsComment = "xca certificate"
+
+Save and exit nano.
+
+openssl x509 -req -in csr/Rootca.csr -signkey private/Rootca.key -out certs/Rootca.crt -days 3653 -sha256 -extfile rootca_ext.cnf
+openssl x509 -in certs/Rootca.crt -noout -subject -issuer -dates
+
+3. Subordinate CA
+cd "$HOME/pki-manual/subca"
+openssl genrsa -traditional -out private/subca.key 2048
+openssl req -new -key private/subca.key -out csr/subca.csr -subj "/C=IN/ST=MH/L=PUNE/O=CDAC/OU=ACTS/CN=subca/emailAddress=tp@cdac.in"
+nano subca_ext.cnf
+
+Contents (paste inside nano):
+basicConstraints = critical, CA:TRUE,pathlen:0
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid
+keyUsage = critical, keyCertSign, cRLSign
+nsCertType = sslCA, emailCA, objCA
+nsComment = "xca certificate"
+
+Save and exit nano.
+
+openssl x509 -req -in csr/subca.csr -CA ../rootca/certs/Rootca.crt -CAkey ../rootca/private/Rootca.key -CAcreateserial -out certs/subca.crt -days 1826 -sha256 -extfile subca_ext.cnf
+openssl verify -CAfile ../rootca/certs/Rootca.crt certs/subca.crt
+Expected: certs/subca.crt: OK
+
+4. Web certificate
+cd "$HOME/pki-manual/web"
+openssl genrsa -traditional -out "private/pkiaug26.com.key" 2048
+openssl req -new -key "private/pkiaug26.com.key" -out "csr/pkiaug26.com.csr" -subj "/C=IN/ST=MH/L=PUNE/O=CDAC/OU=ACTS/CN=pkiaug26.com/emailAddress=tp@cdac.in"
+nano server_ext.cnf
+
+Contents (paste inside nano):
+basicConstraints = critical, CA:FALSE
+subjectKeyIdentifier = hash
+authorityKeyIdentifier = keyid
+keyUsage = critical, digitalSignature, keyEncipherment
+extendedKeyUsage = serverAuth
+subjectAltName = @alt_names
+nsCertType = server
+nsComment = "xca certificate"
+[alt_names]
+DNS.1 = pkiaug26.com
+DNS.2 = www.pkiaug26.com
+
+Save and exit nano.
+
+openssl x509 -req -in "csr/pkiaug26.com.csr" -CA ../subca/certs/subca.crt -CAkey ../subca/private/subca.key -CAcreateserial -out "certs/pkiaug26.com.crt" -days 365 -sha256 -extfile server_ext.cnf
+chmod 600 "$HOME/pki-manual/rootca/private/Rootca.key" "$HOME/pki-manual/subca/private/subca.key" "private/pkiaug26.com.key"
+
+5. Certificate chains and verification
+cat "certs/pkiaug26.com.crt" ../subca/certs/subca.crt > certs/chain.crt
+cat certs/chain.crt ../rootca/certs/Rootca.crt > certs/fullchain.crt
+openssl verify -purpose sslserver -verify_hostname "pkiaug26.com" -CAfile ../rootca/certs/Rootca.crt -untrusted ../subca/certs/subca.crt "certs/pkiaug26.com.crt"
+
+
+6. Apache HTTPS (manual configuration)
+Separate filenames from automation. For the SAME domain, only one SSL virtual host should be enabled.
+This disables the automation site for this domain if enabled; its files are preserved.
+
+sudo a2dissite "pkiaug26.com-ssl.conf" 2>/dev/null || true
+sudo mkdir -p "/var/www/pki-manual-pkiaug26.com"
+sudo cp /usr/share/apache2/default-site/index.html "/var/www/pki-manual-pkiaug26.com/index.html"
+sudo install -m 644 "$HOME/pki-manual/web/certs/chain.crt" "/etc/ssl/certs/manual-pkiaug26.com-chain.crt"
+sudo install -m 600 "$HOME/pki-manual/web/private/pkiaug26.com.key" "/etc/ssl/private/manual-pkiaug26.com.key"
+sudo nano /etc/apache2/sites-available/manual-pkiaug26.com-ssl.conf
+
+Contents (paste inside nano):
+<VirtualHost *:443>
+    ServerName pkiaug26.com
+    ServerAlias www.pkiaug26.com
+    DocumentRoot /var/www/pki-manual-pkiaug26.com
+    SSLEngine on
+    SSLCertificateFile /etc/ssl/certs/manual-pkiaug26.com-chain.crt
+    SSLCertificateKeyFile /etc/ssl/private/manual-pkiaug26.com.key
+</VirtualHost>
+
+Save and exit nano.
+sudo a2enmod ssl
+sudo a2ensite "manual-pkiaug26.com-ssl.conf"
+sudo apache2ctl configtest
+
+Continue only if Syntax OK:
+sudo systemctl restart apache2
+sudo apache2ctl -S
+sudo ss -ltnp | grep ':443'
+
+7. Local name resolution
+
+sudo vim /etc/hosts
+
+Remove any conflicting entries for the assigned domain only. Add the line printed by:
+printf '127.0.0.1 %s %s\n' "pkiaug26.com" "www.pkiaug26.com"
+Save hosts file with Esc :wq Enter. Do not change unrelated entries.
+
+getent hosts "www.pkiaug26.com"
+openssl s_client -connect 127.0.0.1:443 -servername "www.pkiaug26.com" -CAfile "$HOME/pki-manual/rootca/certs/Rootca.crt" -verify_hostname "www.pkiaug26.com" -verify_return_error </dev/null
+curl --noproxy '*' --cacert "$HOME/pki-manual/rootca/certs/Rootca.crt" --resolve "www.pkiaug26.com:443:127.0.0.1" "https://www.pkiaug26.com/"
+
+Expected: Verify return code: 0 (ok), HTML output.
+
+8. Export public certificates and show details
+
+cp "$HOME/pki-manual/rootca/certs/Rootca.crt" "$HOME/pki-manual/subca/certs/subca.crt" "$HOME/pki-manual/web/certs/pkiaug26.com.crt" "$HOME/pki-manual/web/certs/chain.crt" "$HOME/pki-manual/web/certs/fullchain.crt" "$HOME/pki-manual/export/"
+chmod 644 "$HOME/pki-manual/export/"*.crt
+tree "$HOME/pki-manual"
+openssl x509 -in "$HOME/pki-manual/export/Rootca.crt" -noout -subject -issuer -dates -fingerprint -sha256
+openssl x509 -in "$HOME/pki-manual/export/subca.crt" -noout -subject -issuer -dates
+openssl x509 -in "$HOME/pki-manual/export/pkiaug26.com.crt" -noout -subject -issuer -dates -ext subjectAltName
+printf 'Export folder: %s/export/\nWebsite: https://%s/\n' "$HOME/pki-manual" "www.pkiaug26.com"
+
+9. Website content (choose as required)
+Custom: edit text using vim, no HTML required for plain text.
+sudo vim "/var/www/pki-manual-pkiaug26.com/index.html"
+Default: restore the packaged page (if unchanged).
+sudo cp /usr/share/apache2/default-site/index.html "/var/www/pki-manual-pkiaug26.com/index.html"
+Refresh browser Ctrl+F5. No restart needed for content changes.
+
+10. Firefox on VM
+about:preferences#privacy -> Certificates -> View Certificates -> Authorities -> Import.
+Select Rootca.crt from the export folder printed above. Trust this CA to identify websites.
+Open the printed HTTPS URL. Inspect connection security and certificate chain.
+
+11. Windows client (only if required)
+hostname -I
+sudo systemctl status ssh --no-pager
+If UFW active, and permitted: sudo ufw allow 22/tcp; sudo ufw allow 443/tcp
+WinSCP: SFTP, VM IP, port 22, Ubuntu username/password; verify SSH fingerprint.
+Transfer Rootca.crt and optionally subca.crt from the printed export folder. Never transfer keys.
+Win+R -> certmgr.msc: Rootca.crt into Trusted Root Certification Authorities; subca.crt optionally into Intermediate Certification Authorities.
+Edit C:\Windows\System32\drivers\etc\hosts as administrator: VM-IP DOMAIN WWW (substitute actual values, not 127.0.0.1).
+CMD: ipconfig /flushdns
+PowerShell: Test-NetConnection <assigned domain> -Port 443 (substitute domain).
+Open HTTPS URL in Chrome/Edge. Do not bypass certificate warnings or managed policies.
+
+12. Switching back to automation for the SAME domain
+In Ubuntu:
+sudo a2dissite "manual-pkiaug26.com-ssl.conf"
+sudo apache2ctl configtest
+sudo systemctl reload apache2
+Then, if ~/pki exists, back it up:
+mv ~/pki ~/pki-backup-$(date +%s)
+Run your existing script from its location, e.g.:
+cd ~
+bash pki-lab.sh
+Enter the assigned domain. Use the new ~/pki/export/Rootca.crt and the automated site directory /var/www/pki-pkiaug26.com. Do not continue using manual certificate paths. If the script fails, stop and troubleshoot. Disclose the use of automation if required by the examiner.
+For a different domain, both sites may coexist. Each run generates a new Root CA: import the correct root for the active site.
+Manual runs use unique workspaces but reuse the manual Apache filenames for the same domain, replacing that manual site's active certificate and page.
+Remove lab trust and hosts entries when finished; do not remove institutional certificates or policies.
