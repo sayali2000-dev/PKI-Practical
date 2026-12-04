@@ -1,0 +1,332 @@
+PKI PRACTICAL NOTES – TRANSCRIPTION FROM NOTEBOOK PHOTOS
+========================================================
+
+Note:
+- This file transcribes the handwritten notes from all five uploaded photos.
+- Domain spelling appears to be "pki26.in" in most places. One line may read "pki26.in"; verify against the domain you actually configured.
+- The handwritten WinSCP username/path appears to be "sv". Replace it with your actual Ubuntu username and paths if different.
+- The handwritten IP address appears to be 192.168.175.128. Use the current IP address of your VM, not this example, if it has changed.
+- A few handwritten words/values are unclear; these are marked [unclear].
+- The notes contain a possible typo "wesite.lab"; check whether you intended "website.lab".
+
+------------------------------------------------------------
+1. XCA – CREATE ROOT CA, SUB CA AND DOCUMENT/SERVER CERTIFICATE
+------------------------------------------------------------
+
+Inside the XCA application:
+
+1. Download/open XCA on the base machine.
+2. Create a new database.
+   - Database name: db1 [as written]
+   - Password: root [as written; use your own secure password]
+3. Create private keys:
+   - Root CA key
+   - Sub CA key
+   - Certificate/document key (the notes later refer to pki26key)
+
+Create certificates:
+
+A) Root CA
+   - Certificates -> New Certificate
+   - Template: Default CA
+   - Create a self-signed certificate with the selected key.
+   - Digest algorithm: SHA256
+   - Subject fields written in the notes:
+       Internal name: rootca
+       Country name: IN
+       State: MH
+       Locality: PUNE
+       Organization (O): [handwriting appears "CDAE" – verify]
+       Organizational Unit (OU): ACTS
+       Common name: rootca
+       Email address: [handwritten email; unclear]
+   - Validity/extension: 10 years [as written]
+   - Key usage: Critical / all [as written]
+     Listed usages include:
+       TLS web server authentication
+       TLS web client authentication
+       Email protection
+       SSH client
+       Adobe PDF signing
+     (The handwritten list may combine several usages; select only usages appropriate
+      to the certificate purpose.)
+
+B) Sub CA
+   - Create a Sub CA certificate.
+   - Validity: 5 years [as written]
+   - Signing: Root CA
+
+C) Digital-signature / server certificate
+   - Create a certificate using the certificate/private key (notes refer to pki26key).
+   - Template: TLS Server
+   - Signing: Sub CA
+   - Validity: 365 days [as written]
+   - Apply extensions.
+   - Subject: internal name and common name should match the domain:
+       pki26.in [as written]
+   - Key usage / extended usage notes list:
+       TLS web server authentication
+       TLS web client authentication
+       Code signing
+       Email protection
+       Time stamping
+       SSH client
+       Adobe PDF signing
+     (Choose only the usages needed for the intended certificate.)
+
+------------------------------------------------------------
+2. EXPORT CERTIFICATES FROM XCA AND IMPORT ON WINDOWS
+------------------------------------------------------------
+
+Export certificates:
+
+- Export Root CA and Sub CA certificates as PEM (*.crt) [as written].
+- Export the digital-signature certificate as PKCS #12 chain (*.p12).
+- For the server certificate, the notes also describe selecting the certificate
+  (pki26.in) -> Export -> PEM chain (*.pem) -> Save.
+- Export the private key also.
+  IMPORTANT: Keep private keys secret. Do not upload them to a public GitHub
+  repository or share them with anyone.
+
+On Windows:
+
+1. Press Win + R.
+2. Run: certmgr.msc
+3. Go to Personal -> Certificates -> Import.
+4. Import the digital-signature certificate / PKCS#12 file.
+5. Go to Trusted Root Certification Authorities -> Import -> select Root CA.
+6. Go to Intermediate Certification Authorities -> Import -> select Sub CA.
+7. The notes say file type: All files.
+
+------------------------------------------------------------
+3. DIGITAL SIGNATURE OF A PDF USING ADOBE ACROBAT READER
+------------------------------------------------------------
+
+1. Install/open Adobe Acrobat Reader DC.
+2. Open the PDF.
+3. Select All tools.
+4. Select Use a certificate.
+5. Select Digitally sign.
+6. Select the area where the digital signature should appear.
+7. Select the digital-signature certificate.
+8. Continue.
+9. Sign.
+10. Save the signed PDF.
+
+------------------------------------------------------------
+4. TRANSFER CERTIFICATE AND PRIVATE KEY TO UBUNTU USING WINSCP
+------------------------------------------------------------
+
+On the Ubuntu VM:
+
+Create the destination directory (the handwritten username appears to be "sv"):
+
+    mkdir -p /home/sv/PKI
+
+Check the username:
+
+    hostname -I
+
+The notebook also says:
+
+    chmod 777 /home/sv/PKI
+
+NOTE: chmod 777 gives every local user full access. It is not recommended for
+private-key storage. Prefer a private directory, for example:
+
+    chmod 700 /home/sv/PKI
+
+On the Windows base machine:
+
+1. Open WinSCP.
+2. Log in to the Ubuntu VM using:
+   - Host name: Ubuntu VM IP address
+   - User name: your Ubuntu username
+   - Password: your Ubuntu password
+   - Protocol: SFTP
+3. The handwritten example IP appears to be:
+
+       192.168.175.128
+
+4. Accept the host key if this is your VM and you have verified it.
+5. Select the exported certificate and private-key files.
+6. Drag and drop them into the Ubuntu directory:
+
+       /home/sv/PKI
+
+The handwritten filenames appear to include:
+    pki26key.pem
+    pki26.pem
+    root.crt
+
+Verify the exact filenames after transfer with:
+
+    ls -l /home/sv/PKI
+
+------------------------------------------------------------
+5. APACHE HTTPS VIRTUAL HOST CONFIGURATION
+------------------------------------------------------------
+
+Go to the Apache sites-available directory:
+
+    cd /etc/apache2/sites-available
+
+List files:
+
+    ls
+
+Create/edit the SSL virtual-host file:
+
+    sudo vim pki26-ssl.conf
+
+Configuration copied from the notebook:
+
+    <VirtualHost *:443>
+        ServerName pki26.in
+        DocumentRoot /var/www/html
+
+        SSLEngine on
+        SSLCertificateFile /home/sv/PKI/pki26.in.pem
+        SSLCertificateKeyFile /home/sv/PKI/pki26key.pem
+        SSLCACertificateFile /home/sv/PKI/root.crt
+    </VirtualHost>
+
+The certificate filename in the notes looks like "pki26.in.pem".
+Confirm it matches the actual file name in /home/sv/PKI.
+
+Enable SSL and the site:
+
+    sudo a2enmod ssl
+    sudo a2ensite pki26-ssl
+
+Then test the Apache configuration and restart/reload Apache:
+
+    sudo apache2ctl configtest
+    sudo systemctl restart apache2
+
+------------------------------------------------------------
+6. BIND9 DNS SERVER INSTALLATION AND CONFIGURATION
+------------------------------------------------------------
+
+Install/update packages (as written):
+
+    sudo apt-get update -y
+    sudo apt-get upgrade -y
+    sudo apt install bind9 -y
+    sudo apt install dnsutils -y
+
+Edit the BIND options file:
+
+    sudo vim /etc/bind/named.conf.options
+
+The notes show a forwarders section:
+
+    forwarders {
+        192.168.175.128;
+    };
+
+The handwritten comment says "your IP". Use the correct DNS forwarder for
+your network; do not automatically use the VM's own IP as a forwarder unless
+that is the intended DNS setup.
+
+Edit the local configuration:
+
+    sudo vim /etc/bind/named.conf.local
+
+Add a forward zone:
+
+    zone "pki26.in" {
+        type master;
+        file "/etc/bind/db.pki26.in";
+    };
+
+The notes also say:
+
+    sudo su
+    cd /etc/bind
+    ls
+    vim /etc/bind/db.pki26.in
+
+------------------------------------------------------------
+7. BIND DNS ZONE FILE
+------------------------------------------------------------
+
+The notebook heading says:
+
+    ; BIND data file for pki26.in
+
+Zone-file content transcribed from the notes:
+
+    $TTL 604800
+    @   IN  SOA pki26.in. root.pki26.in. (
+                2       ; Serial
+                604800  ; Refresh
+                86400   ; Retry
+                2419200 ; Expire
+                604800  ; Negative Cache TTL
+    )
+
+    @   IN  NS      ns.pki26.in.
+    @   IN  A       192.168.175.128
+    @   IN  AAAA    2001:db8::10
+    ns  IN  A       192.168.175.128
+
+The handwritten values appear to be:
+- IPv4 address: 192.168.175.128
+- IPv6 address: 2001:db8::10
+
+Use the actual IPv4/IPv6 addresses configured on your VM. The IPv6 value above
+may be an example/documentation address and may not be assigned to your VM.
+
+Restart BIND9:
+
+    sudo systemctl restart bind9.service
+
+The notes also include an SSH installation command:
+
+    sudo apt install openssh-client
+    sudo apt install openssh-server
+
+------------------------------------------------------------
+8. CERTIFICATE IMPORT / CERTIFICATE MANAGER NOTES
+------------------------------------------------------------
+
+Windows certificate manager:
+
+    Win + R -> certmgr.msc
+
+Import locations written in the notebook:
+
+- Personal -> Import -> digital-signature certificate
+- Trusted Root Certification Authorities -> Import -> root CA
+- Intermediate Certification Authorities -> Import -> Sub CA
+
+The notes say:
+    File type -> All files
+
+------------------------------------------------------------
+9. QUICK COMMAND REFERENCE
+------------------------------------------------------------
+
+    hostname -I
+    sudo apt-get update -y
+    sudo apt-get upgrade -y
+    sudo apt install bind9 -y
+    sudo apt install dnsutils -y
+    sudo apt install openssh-client
+    sudo apt install openssh-server
+    sudo vim /etc/bind/named.conf.options
+    sudo vim /etc/bind/named.conf.local
+    sudo vim /etc/bind/db.pki26.in
+    sudo systemctl restart bind9.service
+    cd /etc/apache2/sites-available
+    sudo vim pki26-ssl.conf
+    sudo a2enmod ssl
+    sudo a2ensite pki26-ssl
+    sudo apache2ctl configtest
+    sudo systemctl restart apache2
+    Win + R -> certmgr.msc
+
+------------------------------------------------------------
+END OF TRANSCRIPTION
+------------------------------------------------------------
